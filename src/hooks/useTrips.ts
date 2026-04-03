@@ -63,11 +63,15 @@ function mapDbTripToUi(
       description: dayPins.map((p) => p.note).filter(Boolean).join(' → '),
     }));
 
-  // places: 계획/위시리스트 핀 중 day_number가 있는 것만 → 일정 장소
+  // places: day_number가 있는 핀 → 일정 장소 (completed 여행은 visited 핀도 포함)
   // (day_number=null인 메인 핀은 세계지도/환율 전용이므로 places에 포함하지 않음)
+  const isCompletedTrip = db.status === 'completed';
   const placePins = pins
     .filter(
-      (p) => (p.visit_status === 'planned' || p.visit_status === 'wishlist') && p.day_number != null,
+      (p) => (isCompletedTrip
+        ? (p.visit_status === 'visited' || p.visit_status === 'planned' || p.visit_status === 'wishlist')
+        : (p.visit_status === 'planned' || p.visit_status === 'wishlist')
+      ) && p.day_number != null,
     )
     .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
   const places: Place[] = placePins.map((p) => {
@@ -581,10 +585,16 @@ export async function saveDocuments(
 export async function savePlaces(
   tripId: string,
   places: Place[],
+  tripStatus: 'completed' | 'planned' | 'wishlist' = 'planned',
 ): Promise<void> {
   const { data: { user } } = await supabase.auth.getUser();
   const userId = user?.id;
   if (!userId) throw new Error('인증이 필요합니다');
+
+  // completed 여행은 visited 핀도 포함하여 조회/삭제
+  const pinStatuses = tripStatus === 'completed'
+    ? ['visited', 'planned', 'wishlist']
+    : ['planned', 'wishlist'];
 
   // 기존 일정 핀(day_number IS NOT NULL) 좌표 보존 (삭제 전에 조회)
   // 메인 핀(day_number=null)은 세계지도/환율 전용이므로 보존
@@ -593,7 +603,7 @@ export async function savePlaces(
     .select('name, lat, lng, country, city, category')
     .eq('trip_id', tripId)
     .eq('user_id', userId)
-    .in('visit_status', ['planned', 'wishlist'])
+    .in('visit_status', pinStatuses)
     .not('day_number', 'is', null);
   if (selErr) {
     console.error('[savePlaces] 기존 핀 조회 실패:', selErr);
@@ -612,19 +622,22 @@ export async function savePlaces(
     .delete()
     .eq('trip_id', tripId)
     .eq('user_id', userId)
-    .in('visit_status', ['planned', 'wishlist'])
+    .in('visit_status', pinStatuses)
     .not('day_number', 'is', null);
   if (delErr) {
     console.error('[savePlaces] 핀 삭제 실패:', delErr);
     throw new Error(`핀 삭제 실패: ${delErr.message}`);
   }
 
-  // 새 핀 삽입 (Place의 좌표를 그대로 사용, 없으면 0)
+  // 새 핀 삽입 — completed 여행은 visited 상태로 저장
   if (places.length > 0) {
     const pins = places.map((p, i) => {
       const existing = coordMap.get(p.name);
       const lat = p.lat ?? 0;
       const lng = p.lng ?? 0;
+      const visitStatus = tripStatus === 'completed'
+        ? 'visited' as const
+        : (p.priority === 'maybe' ? 'wishlist' as const : 'planned' as const);
       return {
         trip_id: tripId,
         user_id: userId,
@@ -634,7 +647,7 @@ export async function savePlaces(
         country: existing?.country ?? '',
         city: existing?.city ?? '',
         address: p.priority, // 우선순위를 address 필드에 저장 (round-trip 보존)
-        visit_status: p.priority === 'maybe' ? 'wishlist' as const : 'planned' as const,
+        visit_status: visitStatus,
         day_number: p.day ?? null,
         note: p.time ? `[${p.time}] ${p.note || ''}` : (p.note || ''),
         sort_order: i,

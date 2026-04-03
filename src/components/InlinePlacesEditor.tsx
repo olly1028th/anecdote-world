@@ -101,7 +101,7 @@ export default function InlinePlacesEditor({ trip, tripId, isDemo, onDone, refet
         replaceLocalPinsForTrip(tripId, buildLocalPins());
       } else {
         try {
-          await savePlaces(tripId, valid);
+          await savePlaces(tripId, valid, trip.status);
         } catch (err) {
           plOk = false;
           const errMsg = err instanceof Error ? err.message : String(err);
